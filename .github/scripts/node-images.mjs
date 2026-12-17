@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The README `buildcontainer` lines of livingdocs/node, server-base and editor-base are the
 // list of images and their tags. `release` bumps them for new node releases, `plan` lists what
-// is missing on Docker Hub.
+// is missing on Docker Hub, `changed` lists the images of any README line a branch changes.
+import {execFileSync} from 'node:child_process'
 import {readFileSync, writeFileSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import path from 'node:path'
@@ -12,6 +13,9 @@ const write = (file, content) => writeFileSync(path.join(root, file), content)
 const log = (...args) => console.error(...args)
 const REPOS = ['node', 'server-base', 'editor-base']
 const PLATFORMS = ['amd64', 'arm64']
+const RUNNERS = {amd64: ['self-hosted', 'x64'], arm64: ['self-hosted-arm64']}
+// Compiling V8 takes about 1.5 GB per job, the runners have 6 and 4 GB.
+const MAKE_JOBS = {amd64: 4, arm64: 2}
 
 async function getJson (url) {
   for (let attempt = 1; ; attempt++) {
@@ -37,7 +41,7 @@ async function hubTags (repo, prefix) {
 }
 
 async function missingPlatforms (image) {
-  const [name, tag] = image.split(':')
+  const [name, tag = 'latest'] = image.split(':')
   const res = await hubTag(name.includes('/') ? name : `library/${name}`, tag)
   const have = new Set((res?.images || []).filter((i) => i.os === 'linux').map((i) => i.architecture))
   return PLATFORMS.filter((p) => !have.has(p))
@@ -48,7 +52,7 @@ function parseCounter (tag) {
   return m && {major: m[1], counter: Number(m[2]), suffix: m[3] || ''}
 }
 
-function readmeBuilds () {
+function buildLines () {
   const builds = []
   for (const line of read('README.md').split('\n')) {
     const args = line.trim().split(/\s+/)
@@ -63,11 +67,19 @@ function readmeBuilds () {
         build.buildArgs[key] = value.join('=')
       } else build.context = path.normalize(arg)
     }
+    builds.push(build)
+  }
+  return builds
+}
+
+function readmeBuilds () {
+  const builds = []
+  for (const build of buildLines()) {
     const [image] = build.tags
     const m = /^livingdocs\/([\w-]+):(.+)$/.exec(image || '')
     if (!m || !REPOS.includes(m[1])) continue
     const counter = parseCounter(m[2])
-    if (!counter) throw new Error(`README: the first tag of '${line.trim()}' is no <major>.<counter> tag`)
+    if (!counter) throw new Error(`README: the first tag of '${image}' is no <major>.<counter> tag`)
     Object.assign(build, counter, {repo: `livingdocs/${m[1]}`, line: counter.major + counter.suffix})
     builds.push(build)
   }
@@ -140,9 +152,13 @@ async function release ({all}) {
   return changes
 }
 
+const perPlatform = (build, platforms = PLATFORMS) =>
+  platforms.map((platform) => ({...build, platform, runner: RUNNERS[platform]}))
+
 async function plan ({force}) {
   const builds = readmeBuilds()
-  const lines = []
+  const nodes = []
+  const bases = []
   for (const node of builds.filter((b) => b.repo === 'livingdocs/node')) {
     const [nodeRef] = node.tags
     const version = pinnedVersion(node.dockerfile)
@@ -156,30 +172,84 @@ async function plan ({force}) {
       continue
     }
 
-    const buildNode = force || !(await hubTag(node.repo, nodeRef.split(':')[1]))
-    const bases = []
-    for (const base of builds.filter((b) => b.line === node.line && b !== node)) {
-      if (buildNode || !(await hubTag(base.repo, base.tags[0].split(':')[1]))) {
-        bases.push({repo: base.repo, tags: base.tags, dockerfile: base.dockerfile, context: base.context})
-      }
+    const nodeTag = nodeRef.split(':')[1]
+    const buildNode = force || !(await hubTag(node.repo, nodeTag))
+    if (buildNode) {
+      nodes.push({
+        id: `node-${nodeTag}`,
+        repo: node.repo,
+        tag: nodeTag,
+        tags: node.tags,
+        dockerfile: node.dockerfile,
+        context: node.context,
+        version,
+        pointer_compression: node.suffix === '-pc'
+      })
     }
-    if (!buildNode && !bases.length) {
-      log(`${node.dockerfile}: ${nodeRef} and its base images are published`)
+    const missing = []
+    for (const base of builds.filter((b) => b.line === node.line && b !== node)) {
+      const tag = base.tags[0].split(':')[1]
+      if (!buildNode && (await hubTag(base.repo, tag))) continue
+      missing.push({
+        id: `${base.repo.split('/')[1]}-${tag}`,
+        repo: base.repo,
+        tag,
+        tags: base.tags,
+        dockerfile: base.dockerfile,
+        context: base.context,
+        node_tag: nodeTag
+      })
+    }
+    bases.push(...missing)
+    const building = [buildNode && nodeRef, ...missing.map((b) => b.tags[0])].filter(Boolean)
+    log(`${node.dockerfile}: ${building.length ? `build ${building.join(', ')}` : `${nodeRef} and its base images are published`}`)
+  }
+  return {
+    nodes,
+    node_builds: nodes.flatMap((n) => perPlatform(n))
+      .map((n) => ({...n, build_args: n.pointer_compression ? `MAKE_JOBS=${MAKE_JOBS[n.platform]}` : ''})),
+    bases,
+    base_builds: bases.flatMap((b) => perPlatform(b))
+  }
+}
+
+async function supportedPlatforms (build) {
+  const content = read(build.dockerfile)
+  const args = {}
+  for (const [, key, value] of content.matchAll(/^ARG (\w+)=(\S+)/gm)) args[key] = value
+  Object.assign(args, build.buildArgs)
+  const stages = new Set(['scratch'])
+  const missing = new Set()
+  for (const [, image, stage] of content.matchAll(/^FROM (?:--platform=\S+ )?(\S+)(?: as (\S+))?/gim)) {
+    const ref = image.replace(/\$\{(\w+)\}/g, (_, key) => args[key])
+    if (!stages.has(ref)) for (const p of await missingPlatforms(ref)) missing.add(p)
+    if (stage) stages.add(stage)
+  }
+  return PLATFORMS.filter((p) => !missing.has(p))
+}
+
+async function changed ({base}) {
+  const files = execFileSync('git', ['diff', '--name-only', `${base}...HEAD`], {cwd: root, encoding: 'utf8'})
+    .split('\n').filter(Boolean)
+  const builds = []
+  for (const build of buildLines()) {
+    const context = path.normalize(`${build.context}/`)
+    if (!files.some((f) => f === build.dockerfile || (context !== './' && f.startsWith(context)))) continue
+    const [tag] = build.tags
+    if (/-pc\.Dockerfile$/.test(build.dockerfile)) {
+      log(`${tag}: skipped, compiling node takes too long for a test`)
       continue
     }
-    log(`${node.dockerfile}: build ${[buildNode && nodeRef, ...bases.map((b) => b.tags[0])].filter(Boolean).join(', ')}`)
-    lines.push({
-      line: node.line,
-      dockerfile: node.dockerfile,
-      version,
-      pointer_compression: node.suffix === '-pc',
-      build_node: buildNode,
-      node_tags: node.tags,
-      node_tag: nodeRef.split(':')[1],
-      bases
-    })
+    const platforms = await supportedPlatforms(build)
+    log(`${tag}: build for ${platforms.join(', ')}`)
+    builds.push(...perPlatform({
+      image: tag,
+      dockerfile: build.dockerfile,
+      context: build.context,
+      build_args: Object.entries(build.buildArgs).map(([k, v]) => `${k}=${v}`).join('\n')
+    }, platforms))
   }
-  return lines
+  return builds
 }
 
 const [command, ...flags] = process.argv.slice(2)
@@ -187,7 +257,9 @@ if (command === 'release') {
   console.log(JSON.stringify(await release({all: flags.includes('--all')})))
 } else if (command === 'plan') {
   console.log(JSON.stringify(await plan({force: flags.includes('--force')})))
+} else if (command === 'changed' && flags[0]) {
+  console.log(JSON.stringify(await changed({base: flags[0]})))
 } else {
-  log('Usage: node-images.mjs release [--all] | plan [--force]')
+  log('Usage: node-images.mjs release [--all] | plan [--force] | changed <base ref>')
   process.exit(1)
 }

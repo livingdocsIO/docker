@@ -14,14 +14,21 @@ concurrency:
   group: node-release
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   release:
-    runs-on: ubuntu-24.04
+    runs-on: self-hosted
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      # A pull request made with GITHUB_TOKEN starts no workflows.
+      - id: token
+        uses: livingdocsIO/actions/token@e25c951d8b92d0303c8195331a203ec6e949f3f8
+        with: { repositories: livingdocsIO/docker, permissions: "contents: write, pull-requests: write" }
+
+      - uses: livingdocsIO/actions/checkout@e25c951d8b92d0303c8195331a203ec6e949f3f8
+      - uses: livingdocsIO/actions/setup-node@e25c951d8b92d0303c8195331a203ec6e949f3f8
+        with: { node-version: 24 }
 
       - id: release
         env:
@@ -32,7 +39,7 @@ jobs:
 
       - if: steps.release.outputs.changes != '[]'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.token.outputs.token }}
           CHANGES: ${{ steps.release.outputs.changes }}
         run: |
           versions=$(jq -r '[.[] | select(.from != .to) | .to] | unique | join(", ")' <<< "$CHANGES")
@@ -48,5 +55,5 @@ jobs:
           git switch -c "$branch"
           git add README.md node-*.Dockerfile
           git commit -m "$title"
-          git push origin "$branch"
-          gh pr create --base master --head "$branch" --title "$title" --body "$body"
+          git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin "$branch"
+          gh pr create --base main --head "$branch" --title "$title" --body "$body"

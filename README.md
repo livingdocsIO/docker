@@ -9,9 +9,10 @@ The `buildcontainer` lines of `livingdocs/node`, `livingdocs/server-base` and `l
 Keep one line per image, its first tag being `<major>.<counter>[-pc]`.
 
 - [Node release](.github/workflows/node-release.yml) runs daily. When nodejs.org has a newer release of a pinned node major, it pins it in `node-<major>[-pc].Dockerfile`, bumps the counter of every image of that major in this README and opens a pull request. Releases wait until the official `node:<version>-alpine` image is published for `amd64` and `arm64`. Run it manually with `rebuild_all` to bump every image without a node release, e.g. for alpine security updates.
-- [Node images](.github/workflows/node-images.yml) runs on every merge to master and every 6 hours. It builds and pushes every image whose first tag is missing on Docker Hub, for `linux/amd64` and `linux/arm64` on native runners, and checks the node version and pointer compression of the node images. The base images are built `FROM` the exact node tag of the same run.
+- [Node images](.github/workflows/node-images.yml) runs on every merge to main and every 6 hours. It builds and pushes every image whose first tag is missing on Docker Hub, `linux/amd64` on the `self-hosted` x64 runners and `linux/arm64` on `self-hosted-arm64`, and checks the node version and pointer compression of the node images. The base images are built `FROM` the exact node tag of the same run. Every platform is pushed as `<tag>-amd64` or `<tag>-arm64` first, then both are tagged as one image.
+- [Test](.github/workflows/test.yml) builds the images of every `buildcontainer` line a branch changes, for both platforms, without pushing them. The pointer compression images are left out, they compile node.
 
-Node images needs the repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`.
+The images are pushed with Docker Hub OIDC, so no Docker Hub token is stored.
 To add a node major, add its `node-<major>.Dockerfile`, `livingdocs-{server,editor}-base/<major>.Dockerfile` and `buildcontainer` lines.
 
 ### Multi arch builds
@@ -107,6 +108,13 @@ pushcontainer livingdocs/docker-node:28-22 # skip it when using docker
 ```sh
 buildcontainer -t livingdocs/postgres-exporter -f ./postgres-exporter/Dockerfile ./postgres-exporter
 pushcontainer livingdocs/postgres-exporter # skip it when using docker
+```
+
+### livingdocs/blackbox-exporter
+
+```sh
+buildcontainer -t livingdocs/blackbox-exporter -f ./blackbox-exporter/Dockerfile ./blackbox-exporter
+pushcontainer livingdocs/blackbox-exporter # skip it when using docker
 ```
 
 ### livingdocs/odyssey
