@@ -1,0 +1,51 @@
+name: Test
+
+# Builds the images a branch changes, for every platform, and pushes none.
+# A pull request from a fork runs as an untrusted job, without tokens or the
+# registry. Pull requests from branches of this repository run on the push.
+on:
+  push:
+    branches: ["**", "!main"]
+  pull_request:
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changed:
+    name: Changed images
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: self-hosted
+    timeout-minutes: 10
+    outputs: { builds: "${{ steps.changed.outputs.builds }}" }
+    steps:
+      - uses: livingdocsIO/actions/checkout@e25c951d8b92d0303c8195331a203ec6e949f3f8
+      - uses: livingdocsIO/actions/setup-node@e25c951d8b92d0303c8195331a203ec6e949f3f8
+        with: { node-version: 24 }
+      - id: changed
+        run: |
+          builds=$(node .github/scripts/node-images.mjs changed origin/main)
+          echo "builds=$builds" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: ${{ matrix.build.image }} ${{ matrix.build.platform }}
+    needs: changed
+    if: needs.changed.outputs.builds != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        build: ${{ fromJSON(needs.changed.outputs.builds) }}
+    runs-on: ${{ matrix.build.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: livingdocsIO/actions/checkout@e25c951d8b92d0303c8195331a203ec6e949f3f8
+      - uses: livingdocsIO/actions/build@e25c951d8b92d0303c8195331a203ec6e949f3f8
+        with:
+          context: ${{ matrix.build.context }}
+          file: ${{ matrix.build.dockerfile }}
+          build-args: ${{ matrix.build.build_args }}
+          tags: ${{ matrix.build.image }}
