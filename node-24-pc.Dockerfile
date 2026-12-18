@@ -1,4 +1,4 @@
-FROM node:24-alpine3.23 AS node-24-alpine
+FROM node:24-alpine3.25 AS node-24-alpine
 
 # This build script has 5 differences compared to the original build script
 # 1. It enables pointer compression using ./configure --experimental-enable-pointer-compression
@@ -10,10 +10,10 @@ FROM node:24-alpine3.23 AS node-24-alpine
 # Node is compiled on the build platform. Other target architectures are cross-compiled
 # with a musl toolchain, like https://github.com/nodejs/unofficial-builds/tree/main/recipes/arm64-musl
 
-FROM --platform=$BUILDPLATFORM alpine:3.23 AS builder
+FROM --platform=$BUILDPLATFORM alpine:3.25 AS builder
 ARG BUILDARCH
 ARG TARGETARCH
-ENV NODE_VERSION=24.22.3
+ENV NODE_VERSION=24.24.0
 
 RUN apk add --no-cache build-base binutils-gold git python3 curl linux-headers bash procps xz rsync bzip2 patch
 
@@ -64,7 +64,7 @@ RUN . /build/cross.env && make install DESTDIR=/node-install
 # =============================================================================
 # Stage 2: Runtime image
 # =============================================================================
-FROM alpine:3.23
+FROM alpine:3.25
 
 # Install only runtime dependencies
 RUN apk add --no-cache ca-certificates libssl3 libstdc++ libgcc bash curl git nano && \

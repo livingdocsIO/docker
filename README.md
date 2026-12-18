@@ -1,6 +1,19 @@
 # Docker
 
-This repo is set up to use automated builds on docker hub.
+The `livingdocs/node`, `livingdocs/server-base` and `livingdocs/editor-base` images are built by GitHub Actions,
+all other images are built and pushed by hand with the commands below.
+
+### Node releases
+
+The `buildcontainer` lines of `livingdocs/node`, `livingdocs/server-base` and `livingdocs/editor-base` below are the list of images and their tags, the workflows parse them.
+Keep one line per image, its first tag being `<major>.<counter>[-pc]`.
+
+- [Node release](.github/workflows/node-release.yml) runs daily. When nodejs.org has a newer release of a pinned node major, it pins it in `node-<major>[-pc].Dockerfile`, bumps the counter of every image of that major in this README and opens a pull request. Releases wait until the official `node:<version>-alpine` image is published for `amd64` and `arm64`. Run it manually with `rebuild_all` to bump every image without a node release, e.g. for alpine security updates.
+- [Node images](.github/workflows/node-images.yml) runs on every merge to main and every 6 hours. It builds and pushes every image whose first tag is missing on Docker Hub, `linux/amd64` on the `self-hosted` x64 runners and `linux/arm64` on `self-hosted-arm64`, and checks the node version and pointer compression of the node images. The base images are built `FROM` the exact node tag of the same run. Every platform is pushed as `<tag>-amd64` or `<tag>-arm64` first, then both are tagged as one image.
+- [Test](.github/workflows/test.yml) builds the images of every `buildcontainer` line a branch changes, for both platforms, without pushing them. The pointer compression images are left out, they compile node.
+
+The images are pushed with Docker Hub OIDC, so no Docker Hub token is stored.
+To add a node major, add its `node-<major>.Dockerfile`, `livingdocs-{server,editor}-base/<major>.Dockerfile` and `buildcontainer` lines.
 
 ### Multi arch builds
 
@@ -37,14 +50,14 @@ On Docker Hub: https://hub.docker.com/r/livingdocs/node
 ```sh
 buildcontainer -t livingdocs/node:26.3 -t livingdocs/node:26 -f node-26.Dockerfile .
 buildcontainer -t livingdocs/node:26.3-pc -t livingdocs/node:26-pc -f node-26-pc.Dockerfile .
-buildcontainer -t livingdocs/node:24.5 -t livingdocs/node:24 -f node-24.Dockerfile .
-buildcontainer -t livingdocs/node:24.5-pc -t livingdocs/node:24-pc -f node-24-pc.Dockerfile .
-buildcontainer -t livingdocs/node:22.10 -t livingdocs/node:22 -f node-22.Dockerfile .
+buildcontainer -t livingdocs/node:24.6 -t livingdocs/node:24 -f node-24.Dockerfile .
+buildcontainer -t livingdocs/node:24.6-pc -t livingdocs/node:24-pc -f node-24-pc.Dockerfile .
+buildcontainer -t livingdocs/node:22.11 -t livingdocs/node:22 -f node-22.Dockerfile .
 pushcontainer livingdocs/node:26.3 livingdocs/node:26 # skip it when using docker
 pushcontainer livingdocs/node:26.3-pc livingdocs/node:26-pc # skip it when using docker
-pushcontainer livingdocs/node:24.5-pc livingdocs/node:24-pc # skip it when using docker
-pushcontainer livingdocs/node:24.5 livingdocs/node:24 # skip it when using docker
-pushcontainer livingdocs/node:22.10 livingdocs/node:22 # skip it when using docker
+pushcontainer livingdocs/node:24.6-pc livingdocs/node:24-pc # skip it when using docker
+pushcontainer livingdocs/node:24.6 livingdocs/node:24 # skip it when using docker
+pushcontainer livingdocs/node:22.11 livingdocs/node:22 # skip it when using docker
 ```
 
 ### livingdocs/server-base
@@ -54,14 +67,14 @@ On Docker Hub: https://hub.docker.com/r/livingdocs/server-base
 ```sh
 buildcontainer  -t livingdocs/server-base:26.3 -t livingdocs/server-base:26 -f ./livingdocs-server-base/26.Dockerfile ./livingdocs-server-base
 buildcontainer  -t livingdocs/server-base:26.3-pc -t livingdocs/server-base:26-pc --build-arg VERSION=26-pc -f ./livingdocs-server-base/26.Dockerfile ./livingdocs-server-base
-buildcontainer  -t livingdocs/server-base:24.5-pc -t livingdocs/server-base:24-pc -f ./livingdocs-server-base/24.Dockerfile --build-arg VERSION=24-pc ./livingdocs-server-base
-buildcontainer  -t livingdocs/server-base:24.5 -t livingdocs/server-base:24 -f ./livingdocs-server-base/24.Dockerfile ./livingdocs-server-base
-buildcontainer  -t livingdocs/server-base:22.11 -t livingdocs/server-base:22 -f ./livingdocs-server-base/22.Dockerfile ./livingdocs-server-base
+buildcontainer  -t livingdocs/server-base:24.6-pc -t livingdocs/server-base:24-pc -f ./livingdocs-server-base/24.Dockerfile --build-arg VERSION=24-pc ./livingdocs-server-base
+buildcontainer  -t livingdocs/server-base:24.6 -t livingdocs/server-base:24 -f ./livingdocs-server-base/24.Dockerfile ./livingdocs-server-base
+buildcontainer  -t livingdocs/server-base:22.12 -t livingdocs/server-base:22 -f ./livingdocs-server-base/22.Dockerfile ./livingdocs-server-base
 pushcontainer livingdocs/server-base:26.3 livingdocs/server-base:26 # skip it when using docker
 pushcontainer livingdocs/server-base:26.3-pc livingdocs/server-base:26-pc # skip it when using docker
-pushcontainer livingdocs/server-base:24.5-pc livingdocs/server-base:24-pc # skip it when using docker
-pushcontainer livingdocs/server-base:24.5 livingdocs/server-base:24 # skip it when using docker
-pushcontainer livingdocs/server-base:22.11 livingdocs/server-base:22 # skip it when using docker
+pushcontainer livingdocs/server-base:24.6-pc livingdocs/server-base:24-pc # skip it when using docker
+pushcontainer livingdocs/server-base:24.6 livingdocs/server-base:24 # skip it when using docker
+pushcontainer livingdocs/server-base:22.12 livingdocs/server-base:22 # skip it when using docker
 ```
 
 ### livingdocs/editor-base
@@ -71,12 +84,12 @@ On Docker Hub: https://hub.docker.com/r/livingdocs/editor-base
 ```sh
 buildcontainer  -t livingdocs/editor-base:26.3 -t livingdocs/editor-base:26 -f ./livingdocs-editor-base/26.Dockerfile ./livingdocs-editor-base
 buildcontainer  -t livingdocs/editor-base:26.3-pc -t livingdocs/editor-base:26-pc --build-arg VERSION=26-pc -f ./livingdocs-editor-base/26.Dockerfile ./livingdocs-editor-base
-buildcontainer  -t livingdocs/editor-base:24.5 -t livingdocs/editor-base:24 -f ./livingdocs-editor-base/24.Dockerfile ./livingdocs-editor-base
-buildcontainer  -t livingdocs/editor-base:22.11 -t livingdocs/editor-base:22 -f ./livingdocs-editor-base/22.Dockerfile ./livingdocs-editor-base
+buildcontainer  -t livingdocs/editor-base:24.6 -t livingdocs/editor-base:24 -f ./livingdocs-editor-base/24.Dockerfile ./livingdocs-editor-base
+buildcontainer  -t livingdocs/editor-base:22.12 -t livingdocs/editor-base:22 -f ./livingdocs-editor-base/22.Dockerfile ./livingdocs-editor-base
 pushcontainer livingdocs/editor-base:26.3 livingdocs/editor-base:26 # skip it when using docker
 pushcontainer livingdocs/editor-base:26.3-pc livingdocs/editor-base:26-pc # skip it when using docker
-pushcontainer livingdocs/editor-base:24.5 livingdocs/editor-base:24 # skip it when using docker
-pushcontainer livingdocs/editor-base:22.11 livingdocs/editor-base:22 # skip it when using docker
+pushcontainer livingdocs/editor-base:24.6 livingdocs/editor-base:24 # skip it when using docker
+pushcontainer livingdocs/editor-base:22.12 livingdocs/editor-base:22 # skip it when using docker
 ```
 
 ### livingdocs/docker-node
@@ -95,6 +108,13 @@ pushcontainer livingdocs/docker-node:28-22 # skip it when using docker
 ```sh
 buildcontainer -t livingdocs/postgres-exporter -f ./postgres-exporter/Dockerfile ./postgres-exporter
 pushcontainer livingdocs/postgres-exporter # skip it when using docker
+```
+
+### livingdocs/blackbox-exporter
+
+```sh
+buildcontainer -t livingdocs/blackbox-exporter -f ./blackbox-exporter/Dockerfile ./blackbox-exporter
+pushcontainer livingdocs/blackbox-exporter # skip it when using docker
 ```
 
 ### livingdocs/odyssey

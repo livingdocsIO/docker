@@ -1,0 +1,211 @@
+name: Node images
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - README.md
+      - node-*.Dockerfile
+      - livingdocs-server-base/**
+      - livingdocs-editor-base/**
+      - .github/scripts/node-images.mjs
+      - .github/workflows/node-images.yml
+  # Retries images that waited for the official node image of every platform
+  schedule:
+    - cron: '47 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild and overwrite the current tags of every image
+        type: boolean
+        default: false
+
+concurrency:
+  group: node-images
+
+permissions:
+  contents: read
+  id-token: write # Docker Hub OIDC
+
+# Every platform builds on a runner of its own architecture and pushes
+# <tag>-<platform>; the manifest jobs tag both digests as one image.
+jobs:
+  plan:
+    name: Plan
+    runs-on: self-hosted
+    timeout-minutes: 10
+    outputs:
+      nodes: ${{ steps.plan.outputs.nodes }}
+      node_builds: ${{ steps.plan.outputs.node_builds }}
+      bases: ${{ steps.plan.outputs.bases }}
+      base_builds: ${{ steps.plan.outputs.base_builds }}
+    steps:
+      - uses: livingdocsIO/actions/checkout@e25c951d8b92d0303c8195331a203ec6e949f3f8
+      - uses: livingdocsIO/actions/setup-node@e25c951d8b92d0303c8195331a203ec6e949f3f8
+        with: { node-version: 24 }
+      - id: plan
+        env:
+          FLAGS: ${{ inputs.force && '--force' || '' }}
+        run: |
+          plan=$(node .github/scripts/node-images.mjs plan ${FLAGS:+"$FLAGS"})
+          jq -r 'to_entries[] | "\(.key)=\(.value | tojson)"' <<< "$plan" >> "$GITHUB_OUTPUT"
+
+  node:
+    name: ${{ matrix.image.id }} ${{ matrix.image.platform }}
+    needs: plan
+    if: needs.plan.outputs.nodes != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.plan.outputs.node_builds) }}
+    runs-on: ${{ matrix.image.runner }}
+    # The pointer compression images compile node.
+    timeout-minutes: 350
+    steps:
+      - uses: livingdocsIO/actions/checkout@e25c951d8b92d0303c8195331a203ec6e949f3f8
+
+      - id: build
+        uses: livingdocsIO/actions/build@e25c951d8b92d0303c8195331a203ec6e949f3f8
+        with:
+          push: true
+          dockerhub-oidc-id: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
+          dockerhub-username: ${{ vars.DOCKERHUB_LIVINGDOCS_ORGANIZATION }}
+          context: ${{ matrix.image.context }}
+          file: ${{ matrix.image.dockerfile }}
+          build-args: ${{ matrix.image.build_args }}
+          tags: ${{ matrix.image.repo }}:${{ matrix.image.tag }}-${{ matrix.image.platform }}
+          version: ${{ matrix.image.version }}
+
+      - name: Verify node version and pointer compression
+        env:
+          IMAGE: ${{ matrix.image.repo }}@${{ steps.build.outputs.digest }}
+          EXPECTED: v${{ matrix.image.version }} pc=${{ matrix.image.pointer_compression && '1' || '0' }}
+        run: |
+          got=$(docker run --rm "$IMAGE" node -p 'process.version + " pc=" + Number(process.config.variables.v8_enable_pointer_compression)')
+          echo "$got"
+          [ "$got" = "$EXPECTED" ] || { echo "::error::expected $EXPECTED"; exit 1; }
+
+      - name: Keep the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: mkdir -p "$RUNNER_TEMP/digests" && touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: digests-${{ matrix.image.id }}-${{ matrix.image.platform }}
+          overwrite: true
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  node-manifest:
+    name: ${{ matrix.image.id }}
+    needs: [plan, node]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.nodes != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.plan.outputs.nodes) }}
+    runs-on: self-hosted
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-${{ matrix.image.id }}-{amd64,arm64}
+          merge-multiple: true
+
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
+        with:
+          username: ${{ vars.DOCKERHUB_LIVINGDOCS_ORGANIZATION }}
+
+      - name: Tag both platforms as one image
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          IMAGE: ${{ matrix.image.repo }}
+          TAGS: ${{ join(matrix.image.tags, ' ') }}
+        run: |
+          tags=()
+          for tag in $TAGS; do tags+=(--tag "$tag"); done
+          digests=()
+          for digest in *; do digests+=("$IMAGE@sha256:$digest"); done
+          [ "${#digests[@]}" = 2 ] || { echo "::error::expected 2 digests, got ${#digests[@]}"; exit 1; }
+          docker buildx imagetools create "${tags[@]}" "${digests[@]}"
+          docker buildx imagetools inspect "${TAGS%% *}"
+
+  base:
+    name: ${{ matrix.image.id }} ${{ matrix.image.platform }}
+    needs: [plan, node-manifest]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bases != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.plan.outputs.base_builds) }}
+    runs-on: ${{ matrix.image.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: livingdocsIO/actions/checkout@e25c951d8b92d0303c8195331a203ec6e949f3f8
+
+      # The exact node tag, so a base never builds on another node image than its line's.
+      - id: build
+        uses: livingdocsIO/actions/build@e25c951d8b92d0303c8195331a203ec6e949f3f8
+        with:
+          push: true
+          dockerhub-oidc-id: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
+          dockerhub-username: ${{ vars.DOCKERHUB_LIVINGDOCS_ORGANIZATION }}
+          context: ${{ matrix.image.context }}
+          file: ${{ matrix.image.dockerfile }}
+          build-args: VERSION=${{ matrix.image.node_tag }}
+          tags: ${{ matrix.image.repo }}:${{ matrix.image.tag }}-${{ matrix.image.platform }}
+
+      - name: Keep the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: mkdir -p "$RUNNER_TEMP/digests" && touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: digests-${{ matrix.image.id }}-${{ matrix.image.platform }}
+          overwrite: true
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  base-manifest:
+    name: ${{ matrix.image.id }}
+    needs: [plan, base]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bases != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.plan.outputs.bases) }}
+    runs-on: self-hosted
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-${{ matrix.image.id }}-{amd64,arm64}
+          merge-multiple: true
+
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
+        with:
+          username: ${{ vars.DOCKERHUB_LIVINGDOCS_ORGANIZATION }}
+
+      - name: Tag both platforms as one image
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          IMAGE: ${{ matrix.image.repo }}
+          TAGS: ${{ join(matrix.image.tags, ' ') }}
+        run: |
+          tags=()
+          for tag in $TAGS; do tags+=(--tag "$tag"); done
+          digests=()
+          for digest in *; do digests+=("$IMAGE@sha256:$digest"); done
+          [ "${#digests[@]}" = 2 ] || { echo "::error::expected 2 digests, got ${#digests[@]}"; exit 1; }
+          docker buildx imagetools create "${tags[@]}" "${digests[@]}"
+          docker buildx imagetools inspect "${TAGS%% *}"
