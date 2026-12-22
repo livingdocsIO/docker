@@ -13,7 +13,7 @@ const write = (file, content) => writeFileSync(path.join(root, file), content)
 const log = (...args) => console.error(...args)
 const REPOS = ['node', 'server-base', 'editor-base']
 const PLATFORMS = ['amd64', 'arm64']
-const RUNNERS = {amd64: ['self-hosted', 'x64'], arm64: ['self-hosted-arm64']}
+const RUNNERS = {amd64: ['self-hosted-x64'], arm64: ['self-hosted-arm64']}
 // Compiling V8 takes about 1.5 GB per job, the runners have 6 and 4 GB.
 const MAKE_JOBS = {amd64: 4, arm64: 2}
 
