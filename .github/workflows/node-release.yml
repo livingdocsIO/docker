@@ -23,11 +23,11 @@ jobs:
     steps:
       # A pull request made with GITHUB_TOKEN starts no workflows.
       - id: token
-        uses: livingdocsIO/actions/token@e25c951d8b92d0303c8195331a203ec6e949f3f8
+        uses: livingdocsIO/actions/token@0ff6f52d91b7b4f30e05f68a9eae2d3d4f715752 # v1.8.0
         with: { repositories: livingdocsIO/docker, permissions: "contents: write, pull-requests: write" }
 
-      - uses: livingdocsIO/actions/checkout@e25c951d8b92d0303c8195331a203ec6e949f3f8
-      - uses: livingdocsIO/actions/setup-node@e25c951d8b92d0303c8195331a203ec6e949f3f8
+      - uses: livingdocsIO/actions/checkout@0ff6f52d91b7b4f30e05f68a9eae2d3d4f715752 # v1.8.0
+      - uses: livingdocsIO/actions/setup-node@0ff6f52d91b7b4f30e05f68a9eae2d3d4f715752 # v1.8.0
         with: { node-version: 24 }
 
       - id: release
