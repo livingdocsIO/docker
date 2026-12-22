@@ -1,0 +1,28 @@
+name: Node line
+
+# The missing images of one node line: the node image first, then its base images.
+on:
+  workflow_call:
+    inputs:
+      line: { type: string, required: true }
+
+jobs:
+  node:
+    name: node
+    if: fromJSON(inputs.line).node
+    uses: ./.github/workflows/node-image.yml
+    with:
+      image: ${{ toJSON(fromJSON(inputs.line).node) }}
+
+  # Runs when the node image was already published, not when it failed.
+  base:
+    name: ${{ matrix.image.name }}
+    needs: node
+    if: ${{ !cancelled() && !failure() && fromJSON(inputs.line).bases[0] }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(inputs.line).bases }}
+    uses: ./.github/workflows/node-image.yml
+    with:
+      image: ${{ toJSON(matrix.image) }}
