@@ -1,0 +1,88 @@
+name: Node image
+
+# Every platform builds on a runner of its own architecture and pushes
+# <tag>-<platform>, then both digests are tagged as one image.
+on:
+  workflow_call:
+    inputs:
+      image: { type: string, required: true }
+
+jobs:
+  build:
+    name: ${{ matrix.build.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        build: ${{ fromJSON(inputs.image).builds }}
+    runs-on: ${{ matrix.build.runner }}
+    # The pointer compression images compile node for about an hour, the runners stop a job after two.
+    timeout-minutes: ${{ fromJSON(inputs.image).pointer_compression && 100 || 30 }}
+    steps:
+      - uses: livingdocsIO/actions/checkout@0ff6f52d91b7b4f30e05f68a9eae2d3d4f715752 # v1.8.0
+
+      - id: build
+        uses: livingdocsIO/actions/build@0ff6f52d91b7b4f30e05f68a9eae2d3d4f715752 # v1.8.0
+        with:
+          push: true
+          dockerhub-oidc-id: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
+          dockerhub-username: ${{ vars.DOCKERHUB_LIVINGDOCS_ORGANIZATION }}
+          context: ${{ fromJSON(inputs.image).context }}
+          file: ${{ fromJSON(inputs.image).dockerfile }}
+          build-args: ${{ matrix.build.build_args }}
+          tags: ${{ fromJSON(inputs.image).repo }}:${{ fromJSON(inputs.image).tag }}-${{ matrix.build.platform }}
+          version: ${{ fromJSON(inputs.image).version }}
+
+      - name: Verify node version and pointer compression
+        if: fromJSON(inputs.image).version
+        env:
+          IMAGE: ${{ fromJSON(inputs.image).repo }}@${{ steps.build.outputs.digest }}
+          EXPECTED: v${{ fromJSON(inputs.image).version }} pc=${{ fromJSON(inputs.image).pointer_compression && '1' || '0' }}
+        run: |
+          got=$(docker run --rm "$IMAGE" node -p 'process.version + " pc=" + Number(process.config.variables.v8_enable_pointer_compression)')
+          echo "$got"
+          [ "$got" = "$EXPECTED" ] || { echo "::error::expected $EXPECTED"; exit 1; }
+
+      - name: Keep the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: mkdir -p "$RUNNER_TEMP/digests" && touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-${{ fromJSON(inputs.image).id }}-${{ matrix.build.platform }}
+          overwrite: true
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  manifest:
+    name: manifest
+    needs: build
+    runs-on: self-hosted
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-${{ fromJSON(inputs.image).id }}-{amd64,arm64}
+          merge-multiple: true
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
+        with:
+          username: ${{ vars.DOCKERHUB_LIVINGDOCS_ORGANIZATION }}
+
+      - name: Tag both platforms as one image
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          IMAGE: ${{ fromJSON(inputs.image).repo }}
+          TAGS: ${{ join(fromJSON(inputs.image).tags, ' ') }}
+        run: |
+          tags=()
+          for tag in $TAGS; do tags+=(--tag "$tag"); done
+          digests=()
+          for digest in *; do digests+=("$IMAGE@sha256:$digest"); done
+          [ "${#digests[@]}" = 2 ] || { echo "::error::expected 2 digests, got ${#digests[@]}"; exit 1; }
+          docker buildx imagetools create "${tags[@]}" "${digests[@]}"
+          docker buildx imagetools inspect "${TAGS%% *}"

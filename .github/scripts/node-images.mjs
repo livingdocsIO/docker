@@ -155,10 +155,23 @@ async function release ({all}) {
 const perPlatform = (build, platforms = PLATFORMS) =>
   platforms.map((platform) => ({...build, platform, runner: RUNNERS[platform]}))
 
+function planned ({repo, tags, dockerfile, context}, buildArgs) {
+  const [name, tag] = tags[0].split('/')[1].split(':')
+  return {
+    id: `${name}-${tag}`,
+    name,
+    repo,
+    tag,
+    tags,
+    dockerfile,
+    context,
+    builds: PLATFORMS.map((platform) => ({platform, runner: RUNNERS[platform], build_args: buildArgs(platform)}))
+  }
+}
+
 async function plan ({force}) {
   const builds = readmeBuilds()
-  const nodes = []
-  const bases = []
+  const lines = []
   for (const node of builds.filter((b) => b.repo === 'livingdocs/node')) {
     const [nodeRef] = node.tags
     const version = pinnedVersion(node.dockerfile)
@@ -174,43 +187,28 @@ async function plan ({force}) {
 
     const nodeTag = nodeRef.split(':')[1]
     const buildNode = force || !(await hubTag(node.repo, nodeTag))
-    if (buildNode) {
-      nodes.push({
-        id: `node-${nodeTag}`,
-        repo: node.repo,
-        tag: nodeTag,
-        tags: node.tags,
-        dockerfile: node.dockerfile,
-        context: node.context,
-        version,
-        pointer_compression: node.suffix === '-pc'
-      })
-    }
+    const pointerCompression = node.suffix === '-pc'
     const missing = []
     for (const base of builds.filter((b) => b.line === node.line && b !== node)) {
       const tag = base.tags[0].split(':')[1]
       if (!buildNode && (await hubTag(base.repo, tag))) continue
-      missing.push({
-        id: `${base.repo.split('/')[1]}-${tag}`,
-        repo: base.repo,
-        tag,
-        tags: base.tags,
-        dockerfile: base.dockerfile,
-        context: base.context,
-        node_tag: nodeTag
+      missing.push(planned(base, () => `VERSION=${nodeTag}`))
+    }
+    if (buildNode || missing.length) {
+      lines.push({
+        name: node.line,
+        node: buildNode && {
+          ...planned(node, (platform) => pointerCompression ? `MAKE_JOBS=${MAKE_JOBS[platform]}` : ''),
+          version,
+          pointer_compression: pointerCompression
+        },
+        bases: missing
       })
     }
-    bases.push(...missing)
     const building = [buildNode && nodeRef, ...missing.map((b) => b.tags[0])].filter(Boolean)
     log(`${node.dockerfile}: ${building.length ? `build ${building.join(', ')}` : `${nodeRef} and its base images are published`}`)
   }
-  return {
-    nodes,
-    node_builds: nodes.flatMap((n) => perPlatform(n))
-      .map((n) => ({...n, build_args: n.pointer_compression ? `MAKE_JOBS=${MAKE_JOBS[n.platform]}` : ''})),
-    bases,
-    base_builds: bases.flatMap((b) => perPlatform(b))
-  }
+  return lines
 }
 
 async function supportedPlatforms (build) {
